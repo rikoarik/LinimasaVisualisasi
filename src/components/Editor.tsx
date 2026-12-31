@@ -4,16 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MapStage, { type StageApi, type WorldToggles } from "./MapStage";
 import TimelineBar from "./TimelineBar";
 import LeftPanel from "./panels/LeftPanel";
-import RightPanel from "./panels/RightPanel";
-import {
-  compileJourney,
-  resolveSpecVehicle,
-} from "@/lib/journey/resample";
+import ExportDialog from "./panels/RightPanel";
+import { ArrowDownToLine, MapPin, Play, X, ChevronRight, LoaderCircle, MonitorPlay } from "lucide-react";
+
+import { compileJourney, resolveSpecVehicle } from "@/lib/journey/resample";
 import { snapToRoads } from "@/lib/journey/mapMatch";
-import {
-  parseJourneyInput,
-  tripToSpec,
-} from "@/lib/journey/parse";
+import { parseJourneyInput, tripToSpec } from "@/lib/journey/parse";
 import type {
   CameraPreset,
   CompiledJourney,
@@ -22,21 +18,37 @@ import type {
   TripOption,
   VehicleKind,
 } from "@/lib/journey/types";
-import {
-  exportJourneyVideo,
-  type ExportProgress,
-  type ExportSettings,
-} from "@/lib/export/videoExport";
+import { exportJourneyVideo, type ExportProgress, type ExportSettings } from "@/lib/export/videoExport";
 import { prewarmRoute } from "@/lib/engine/prewarm";
+
+// Illustrative sample only. Predefined geometry keeps demo coordinates local.
+const samplePoints = [
+  [112.9538, -7.9207],
+  [112.9513, -7.9226],
+  [112.9496, -7.9245],
+  [112.948, -7.925],
+  [112.9452, -7.9247],
+  [112.9432, -7.9256],
+  [112.941, -7.9278],
+  [112.9393, -7.929],
+  [112.9371, -7.9293],
+  [112.9355, -7.9304],
+  [112.9345, -7.9331],
+  [112.9334, -7.9348],
+] as [number, number][];
 
 async function prepareJourney(spec: JourneySpec): Promise<CompiledJourney> {
   if (typeof Worker === "undefined") return compileJourney(spec);
   const worker = new Worker(new URL("../lib/journey/compile.worker.ts", import.meta.url));
   try {
     return await new Promise<CompiledJourney>((resolve, reject) => {
-      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.journey);
+      worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.journey));
       worker.onerror = () => {
-        try { resolve(compileJourney(spec)); } catch (err) { reject(err); }
+        try {
+          resolve(compileJourney(spec));
+        } catch (err) {
+          reject(err);
+        }
       };
       worker.postMessage(spec);
     });
@@ -46,6 +58,10 @@ async function prepareJourney(spec: JourneySpec): Promise<CompiledJourney> {
 }
 
 export default function Editor() {
+  const [dialog, setDialog] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const [mapError, setMapError] = useState(false);
   const generation = useRef(0);
   const apiRef = useRef<StageApi | null>(null);
   const [ready, setReady] = useState(false);
@@ -81,6 +97,21 @@ export default function Editor() {
   const [ext, setExt] = useState<string | null>(null);
   const cancelRef = useRef(false);
 
+  useEffect(() => {
+    if (!expanded || dialog) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [expanded, dialog]);
+  useEffect(
+    () => () => {
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    },
+    [downloadUrl],
+  );
+
   const matchAbort = useRef<AbortController | null>(null);
   const lastSpecRef = useRef<JourneySpec | null>(null);
   const lastTripIdRef = useRef<string | null>(null);
@@ -113,7 +144,7 @@ export default function Editor() {
         .catch(() => {})
         .finally(() => prefetching.current.delete(next.id));
     },
-    [followRoads]
+    [followRoads],
   );
 
   const loadSpec = useCallback(
@@ -123,15 +154,14 @@ export default function Editor() {
       const request = ++generation.current;
       lastSpecRef.current = inputSpec;
       lastTripIdRef.current = tripId;
-      setParseMsg(null);
+      setPreparing(true);
+      setParseMsg("Preparing journey…");
       setDownloadUrl(null);
       try {
         const spec: JourneySpec = {
           ...inputSpec,
           vehicle:
-            vehicleOverride !== "auto"
-              ? vehicleOverride
-              : (inputSpec.vehicle as VehicleKind | undefined),
+            vehicleOverride !== "auto" ? vehicleOverride : (inputSpec.vehicle as VehicleKind | undefined),
         };
 
         if (followRoads && !spec.roadGeometry && tripId && geomCache.current.has(tripId)) {
@@ -161,7 +191,6 @@ export default function Editor() {
         api.loadJourney(journey, world.trail);
         setCurrentTitle(journey.title);
         setActiveTripId(tripId);
-        setParseMsg(null);
         if (ctx) {
           queueRef.current = ctx.list;
           setQueueInfo({ index: ctx.index, total: ctx.list.length });
@@ -178,20 +207,26 @@ export default function Editor() {
           journey,
           onProgress: (pct) => setParseMsg(`Preparing map… ${pct}%`),
         });
-        if (generation.current !== request || !completed) return;
+        if (generation.current !== request) return;
+        if (!completed) {
+          setParseMsg(null);
+          return;
+        }
         api.engine.director.reset(journey);
         api.engine.seek(0);
         setParseMsg(null);
         setTimeout(() => {
-          if (generation.current !== request || api.engine.exporting) return;
+          if (generation.current !== request || api.engine.exporting || api.engine.time !== 0) return;
           api.engine.applyFrame(true);
-          if (completed || !api.engine.playing) api.engine.play();
+          if (!api.engine.playing) api.engine.play();
         }, 150);
       } catch (e) {
-        setParseMsg(e instanceof Error ? e.message : String(e));
+        if (generation.current === request) setParseMsg(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (generation.current === request) setPreparing(false);
       }
     },
-    [vehicleOverride, world.trail, followRoads, prefetchTrip]
+    [vehicleOverride, world.trail, followRoads, prefetchTrip],
   );
 
   const handleTimelineTrips = useCallback(
@@ -199,7 +234,7 @@ export default function Editor() {
       setTrips(res.trips);
       loadSpec(tripToSpec(res.trips[0]), res.trips[0].id);
     },
-    [loadSpec]
+    [loadSpec],
   );
 
   const debugLoad = useCallback(
@@ -210,12 +245,13 @@ export default function Editor() {
         return res.trips.length;
       }
       if (res.journeys.length > 0) {
+        setTrips([]);
         loadSpec(res.journeys[0], null);
         return 1;
       }
       throw new Error(res.message ?? "parse failed");
     },
-    [loadSpec, handleTimelineTrips]
+    [loadSpec, handleTimelineTrips],
   );
 
   useEffect(() => {
@@ -231,7 +267,7 @@ export default function Editor() {
     const effective =
       vehicleOverride !== "auto"
         ? vehicleOverride
-        : (lastSpec.vehicle as VehicleKind | undefined) ?? journey.vehicle;
+        : ((lastSpec.vehicle as VehicleKind | undefined) ?? journey.vehicle);
     if (effective === journey.vehicle) return;
 
     const flightSwitch =
@@ -239,9 +275,11 @@ export default function Editor() {
       (journey.vehicle === "airplane" || journey.vehicle === "train");
 
     if (flightSwitch || effective === "airplane" || journey.vehicle === "airplane") {
-      loadSpec(lastSpec, lastTripIdRef.current, queueRef.current
-        ? { list: queueRef.current, index: queueInfo?.index ?? 0 }
-        : undefined);
+      loadSpec(
+        lastSpec,
+        lastTripIdRef.current,
+        queueRef.current ? { list: queueRef.current, index: queueInfo?.index ?? 0 } : undefined,
+      );
     } else {
       journey.vehicle = effective;
       api.setVehicle(effective);
@@ -256,6 +294,7 @@ export default function Editor() {
       return;
     }
     if (res.journeys.length > 0) {
+      setTrips([]);
       loadSpec(res.journeys[0], null);
       return;
     }
@@ -264,6 +303,7 @@ export default function Editor() {
 
   const handleFile = useCallback(
     async (file: File) => {
+      setPreparing(true);
       setParseMsg(`Reading ${file.name} (${(file.size / 1e6).toFixed(1)} MB)…`);
       try {
         const text = await file.text();
@@ -272,15 +312,18 @@ export default function Editor() {
         if (res.trips.length > 0) {
           handleTimelineTrips(res);
         } else if (res.journeys.length > 0) {
+          setTrips([]);
           loadSpec(res.journeys[0], null);
         } else {
+          setPreparing(false);
           setParseMsg(res.message ?? "Could not read file.");
         }
       } catch (e) {
+        setPreparing(false);
         setParseMsg(`Failed reading file: ${e instanceof Error ? e.message : e}`);
       }
     },
-    [loadSpec, handleTimelineTrips]
+    [loadSpec, handleTimelineTrips],
   );
 
   const playAll = useCallback(() => {
@@ -303,8 +346,10 @@ export default function Editor() {
     };
   }, [queueInfo, loadSpec]);
 
-  const handleExport = useCallback(async () => {    const api = apiRef.current;
+  const handleExport = useCallback(async () => {
+    const api = apiRef.current;
     if (!api || !api.engine.journey) return;
+    setParseMsg(null);
     cancelRef.current = false;
     setExporting(true);
     setProgress({ phase: "preparing", frame: 0, totalFrames: 0, pct: 0 });
@@ -333,10 +378,50 @@ export default function Editor() {
     }
   }, [settings, styleId]);
 
+  const busy = preparing;
+  useEffect(() => {
+    setDownloadUrl(null);
+  }, [world, styleId, preset, vehicleOverride]);
+  function sample() {
+    setTrips([]);
+    loadSpec(
+      {
+        title: "Mount Bromo",
+        vehicle: "car",
+        points: samplePoints.map(([lng, lat]) => ({ lng, lat })),
+        roadGeometry: samplePoints,
+      },
+      null,
+    );
+  }
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden">
-      <div className="flex min-h-0 flex-1">
+    <div className="studio" data-expanded={expanded}>
+      <header>
+        <div className="brand">
+          <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <rect width="36" height="36" rx="10" fill="#fa602d" />
+            <path
+              d="M6 24 14 10l4 7 3-5 9 14H11l4-7"
+              stroke="white"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          Linimasa
+        </div>
+        <ChevronRight />
+        <span className="project">{currentTitle ?? "Untitled journey"}</span>
+        <button className="primary" onClick={() => setDialog(true)} disabled={busy}>
+          <ArrowDownToLine />
+          Export video
+        </button>
+      </header>
+      <div className="workspace">
         <LeftPanel
+          ready={ready && !busy}
+          preset={preset}
+          onPreset={setPreset}
           jsonText={jsonText}
           onJsonText={setJsonText}
           onLoadJson={handleJsonText}
@@ -347,7 +432,6 @@ export default function Editor() {
           onPlayAll={playAll}
           queueInfo={queueInfo}
           onSkipQueue={() => advanceRef.current()}
-          parseMsg={parseMsg}
           vehicleOverride={vehicleOverride}
           onVehicleOverride={setVehicleOverride}
           followRoads={followRoads}
@@ -358,38 +442,91 @@ export default function Editor() {
           onWorld={setWorld}
         />
 
-        <main className="relative min-w-0 flex-1">
-          <MapStage
-            styleId={styleId}
-            world={world}
-            preset={preset}
-            onReady={(api) => {
-              apiRef.current = api;
-              setReady(true);
-            }}
+        <main>
+          <div className="preview">
+            <MapStage
+              styleId={styleId}
+              world={world}
+              preset={preset}
+              onError={() => setMapError(true)}
+              onReady={(api) => {
+                apiRef.current = api;
+                setReady(true);
+                setMapError(false);
+              }}
+            />
+            {(!currentTitle || busy || exporting) && (
+              <div className="cover">
+                {!busy && !exporting && !mapError && (
+                  <>
+                    <div className="sample-label">
+                      <MonitorPlay />
+                      Sample journey
+                    </div>
+                    <div className="caption">
+                      <span>
+                        <MapPin />
+                        East Java, Indonesia
+                      </span>
+                      <h1>Mount Bromo</h1>
+                      <button disabled={!ready} onClick={sample}>
+                        {ready ? <Play /> : <LoaderCircle className="spin" />}
+                        {ready ? "Try sample route" : "Loading map…"}
+                      </button>
+                    </div>
+                  </>
+                )}
+                {busy && (
+                  <div className="loading" role="status">
+                    <LoaderCircle className="spin" />
+                    {parseMsg}
+                  </div>
+                )}
+                {mapError && (
+                  <div className="loading">
+                    Map unavailable <button onClick={() => window.location.reload()}>Retry</button>
+                  </div>
+                )}
+              </div>
+            )}
+            {parseMsg && !busy && !dialog && (
+              <div className="notice" role="alert">
+                {parseMsg}
+                <button aria-label="Dismiss" onClick={() => setParseMsg(null)}>
+                  <X />
+                </button>
+              </div>
+            )}
+          </div>
+          <TimelineBar
+            engine={ready ? (apiRef.current?.engine ?? null) : null}
+            expanded={expanded}
+            sample={sample}
+            busy={busy || exporting}
+            toggle={() => setExpanded((v) => !v)}
           />
         </main>
-
-        <RightPanel
-          preset={preset}
-          onPreset={setPreset}
+      </div>
+      {dialog && (
+        <ExportDialog
           settings={settings}
-          onSettings={setSettings}
+          onSettings={(s) => {
+            setSettings(s);
+            setDownloadUrl(null);
+          }}
           onExport={handleExport}
           onCancelExport={() => {
             cancelRef.current = true;
           }}
+          onClose={() => setDialog(false)}
           exporting={exporting}
           progress={progress}
           downloadUrl={downloadUrl}
           ext={ext}
-          canExport={!!currentTitle && !exporting}
+          canExport={!!currentTitle && !exporting && !busy}
+          error={parseMsg?.startsWith("Export failed") ? parseMsg : null}
         />
-      </div>
-
-      <div className="h-[64px] shrink-0">
-        <TimelineBar engine={ready ? apiRef.current?.engine ?? null : null} />
-      </div>
+      )}
     </div>
   );
 }
