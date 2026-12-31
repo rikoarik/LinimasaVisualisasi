@@ -263,7 +263,7 @@ export default function RightPanel(p: Props) {
 
       <div className="mt-auto px-4 pb-3 text-[10.5px] leading-relaxed text-slate-600">
         {p.settings.mode === "fast"
-          ? "Fast mode records in real-time at 4x speed via MediaRecorder — export a 60s journey in ~15s."
+          ? "Fast mode creates a 4× time-lapse. A 60s journey becomes a 15s video."
           : "Quality mode renders every frame offline (WebCodecs) — highest quality but slower."}
       </div>
     </aside>

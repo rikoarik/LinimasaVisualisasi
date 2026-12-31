@@ -245,6 +245,21 @@ export default function LeftPanel(p: Props) {
       </Section>
 
       <Section title="3D World">
+        <label className="mb-2 flex items-center justify-between text-xs text-slate-300">
+          Preview quality
+          <select className="rounded-md bg-slate-800 px-2 py-1"
+            value={p.world.quality}
+            onChange={e => p.onWorld({ ...p.world, quality: e.target.value as WorldToggles["quality"] })}>
+            <option value="auto">Auto</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+        <div className="mb-1.5 grid grid-cols-2 gap-1.5">
+          <Toggle label="Minimap" value={p.world.minimap} onChange={minimap => p.onWorld({ ...p.world, minimap })} />
+          <Toggle label="Trees" value={p.world.vegetation} onChange={vegetation => p.onWorld({ ...p.world, vegetation })} />
+        </div>
         <div className="grid grid-cols-2 gap-1.5">
           <Toggle
             label="Terrain"

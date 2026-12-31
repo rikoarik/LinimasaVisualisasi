@@ -36,3 +36,15 @@ npm run lint     # type-check
 - `src/lib/export/` — WebCodecs/MediaRecorder pipeline
 
 All processing is client-side; no API keys or paid services.
+
+## Preview and motion
+
+Under **3D World**, Auto starts at Medium and adjusts preview resolution and detail as frame times change. Low targets 30 Hz and skips terrain, trees, vignette and trail glow. Medium and High target 60 Hz. These are pacing targets, not guaranteed frame rates. Terrain and buildings depend on available map tiles. Cinematic, Light and Dark select warm, daylight and night lighting respectively.
+
+Trees are decorative procedural instances along the route. Vehicle scale is exaggerated for legibility at map zoom. Slope comes from terrain when available. Aircraft lift and vehicle lean are visual estimates, not recorded altitude or sensor data.
+
+The north-up **Minimap** shows the route, traveled section and current heading. It uses the same interpolated position as the vehicle and is included in exports when overlays are enabled. It does not download a second basemap.
+
+Quality export uses the full detail budget and a fixed timeline clock with WebCodecs where supported. Fast creates a 4× time-lapse with fewer frames. Both modes prefer MP4. The WebM recorder fallback depends on device speed. Export restores the preview quality, speed and playhead.
+
+Run the motion regression suite with `node --test tests/motion.cjs` after installing dependencies. It covers 30/60 fps orbit agreement, route and minimap alignment, takeoff/landing and preview quality adaptation.

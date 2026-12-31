@@ -1,13 +1,16 @@
 import * as THREE from "three";
 import type { VehicleKind } from "../journey/types";
 
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+
 const M = {
-  body: new THREE.MeshLambertMaterial({ color: 0xd8dde6, emissive: 0x1c1f24 }),
+  body: new THREE.MeshStandardMaterial({ roughness: 0.36, metalness: 0.18, color: 0xd8dde6, emissive: 0x1c1f24 }),
   dark: new THREE.MeshLambertMaterial({ color: 0x22262e }),
-  accent: new THREE.MeshLambertMaterial({ color: 0xe0492f, emissive: 0x5a1408 }),
-  glass: new THREE.MeshLambertMaterial({ color: 0x8fb7d9, transparent: true, opacity: 0.85 }),
-  tire: new THREE.MeshLambertMaterial({ color: 0x14161a }),
-  metal: new THREE.MeshLambertMaterial({ color: 0x9aa3b0 }),
+  accent: new THREE.MeshStandardMaterial({ roughness: 0.24, metalness: 0.32, color: 0xe84520, emissive: 0x300905 }),
+  glass: new THREE.MeshStandardMaterial({ roughness: 0.12, metalness: 0.35, color: 0x345972, emissive: 0x091e2c }),
+  tire: new THREE.MeshStandardMaterial({ roughness: 0.91, color: 0x14161a }),
+  metal: new THREE.MeshStandardMaterial({ roughness: 0.38, metalness: 0.62, color: 0x9aa3b0 }),
   skin: new THREE.MeshLambertMaterial({ color: 0xd9a066 }),
   shirt: new THREE.MeshLambertMaterial({ color: 0x2f6fed, emissive: 0x0a1c4d }),
   pants: new THREE.MeshLambertMaterial({ color: 0x2b2f38 }),
@@ -21,7 +24,9 @@ export interface VehicleModel {
 }
 
 function box(w: number, h: number, d: number, mat: THREE.Material): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const m = new THREE.Mesh(Math.min(w,h,d) >= 0.11
+    ? new RoundedBoxGeometry(w, h, d, 1, Math.min(0.14, w * 0.25, h * 0.28, d * 0.22))
+    : new THREE.BoxGeometry(w, h, d), mat);
   return m;
 }
 
@@ -37,6 +42,9 @@ function wheel(r: number, w: number): THREE.Group {
   const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.45, r * 0.45, w + 0.02, 10), M.metal);
   hub.rotation.z = Math.PI / 2;
   g.add(hub);
+  g.userData.radius = r;
+  const spoke = box(w + 0.03, r * 0.78, 0.035, M.dark);
+  g.add(spoke);
   return g;
 }
 
@@ -46,11 +54,38 @@ function buildCar(): VehicleModel {
   body.position.y = 0.62;
   g.add(body);
   const cabin = box(1.55, 0.5, 2.1, M.glass);
+  // Taper the greenhouse towards the roof and rake the windscreen.
+  const pos = cabin.geometry.getAttribute("position");
+  for (let i = 0; i < pos.count; i++) {
+    const t = pos.getY(i) + 0.25;
+    pos.setX(i, pos.getX(i) * (1 - 0.19 * t));
+    pos.setZ(i, pos.getZ(i) * (1.33 - 1.12 * t) + t * 0.25);
+  }
+  cabin.geometry.computeVertexNormals();
   cabin.position.set(0, 1.12, -0.15);
   g.add(cabin);
   const roof = box(1.45, 0.08, 1.7, M.accent);
-  roof.position.set(0, 1.4, -0.15);
+  roof.position.set(0, 1.4, -0.025);
+  const panel = box(1.23, 0.035, 1.02, M.glass);
+  panel.position.set(0, 1.443, -0.18);
+  const plate = box(0.46, 0.13, 0.05, M.body);
+  plate.position.set(0, 0.54, 2.22);
+  const bumper = box(1.7, 0.14, 0.17, M.dark);
+  bumper.position.set(0, 0.4, 2.17);
+  g.add(panel, plate, bumper);
   g.add(roof);
+  for (const side of [-1, 1]) {
+    const pillar = box(0.065, 0.52, 0.1, M.dark);
+    pillar.position.set(side * 0.776, 1.1, 0.04);
+    const mirror = box(0.21, 0.13, 0.2, M.accent);
+    mirror.position.set(side * 0.91, 1, -0.91);
+    const sill = box(0.12, 0.13, 2.14, M.dark);
+    sill.position.set(side * 0.86, 0.39, 0);
+    g.add(pillar, mirror, sill);
+  }
+  const grille = box(0.75, 0.19, 0.05, M.dark);
+  grille.position.set(0, 0.72, -2.21);
+  g.add(grille);
   const nose = box(1.75, 0.32, 0.5, M.dark);
   nose.position.set(0, 0.48, -2.35);
   g.add(nose);
@@ -146,6 +181,12 @@ function buildMotorcycle(): VehicleModel {
   const seat = box(0.3, 0.12, 0.62, M.dark);
   seat.position.set(0, 0.86, 0.42);
   g.add(seat);
+  const exhaust = cyl(0.082, 0.72, M.metal);
+  exhaust.rotation.x = 1.35;
+  exhaust.position.set(0.24, 0.39, 0.61);
+  const tail = box(0.22, 0.085, 0.08, new THREE.MeshBasicMaterial({ color: 0xff3422 }));
+  tail.position.set(0, 0.82, 0.75);
+  g.add(exhaust, tail);
   const bars = box(0.62, 0.05, 0.05, M.metal);
   bars.position.set(0, 1.18, -0.62);
   g.add(bars);
@@ -315,7 +356,7 @@ function buildAirplane(): VehicleModel {
   return { group: g, wheels: [], lengthMeters: 17, displayScale: 3 };
 }
 
-export function buildVehicle(kind: VehicleKind): VehicleModel {
+function createModel(kind: VehicleKind): VehicleModel {
   switch (kind) {
     case "car":
       return buildCar();
@@ -332,4 +373,32 @@ export function buildVehicle(kind: VehicleKind): VehicleModel {
     case "airplane":
       return buildAirplane();
   }
+}
+
+// Batch rigid pieces by finish, keeping wheels and limbs independently movable.
+export function buildVehicle(kind: VehicleKind): VehicleModel {
+  const model = createModel(kind);
+  const root = model.group;
+  const parts = root.userData.walkParts;
+  const moving = new Set<THREE.Object3D>([...model.wheels, ...(parts?.legs ?? []), ...(parts?.arms ?? [])]);
+  const batches = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  root.updateMatrixWorld(true);
+  root.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (moving.has(obj) || moving.has(obj.parent!)) {
+      obj.material = obj.material.clone();
+      return;
+    }
+    const geometry = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+    geometry.applyMatrix4(obj.matrixWorld);
+    if (!batches.has(obj.material)) batches.set(obj.material, []);
+    batches.get(obj.material)!.push(geometry);
+    obj.geometry.dispose();
+  });
+  for (const child of [...root.children]) if (!moving.has(child)) root.remove(child);
+  for (const [material, geometries] of batches) {
+    root.add(new THREE.Mesh(mergeGeometries(geometries), material.clone()));
+    geometries.forEach(g => g.dispose());
+  }
+  return model;
 }

@@ -1,5 +1,5 @@
 import type { CompiledJourney, CameraPreset, JourneySample } from "../journey/types";
-import { angleDiff, clamp, damp, dampAngle, easeInOutCubic, easeOutCubic, lerp, smoothstep } from "./easing";
+import { angleDiff, clamp, damp, easeInOutCubic, lerp, smoothstep } from "./easing";
 import { FOLLOW_LAMBDA, leadMeters, metersToDegLat, metersToDegLng, pitchFor, smartZoom } from "./smartZoom";
 
 export interface CamState {
@@ -30,10 +30,8 @@ export class Director {
   private autoUntilPb = 0;
   private sideFlip = 1;
   private nextFlipPb = 20;
-  private stopOrbitAngle = 0;
-  private orbitSpin = 0;
   private finaleSnap: CamState | null = null;
-  private straightSincePb = -1;
+  private angularVelocity = 0;
 
   reset(journey: CompiledJourney) {
     this.journey = journey;
@@ -42,10 +40,8 @@ export class Director {
     this.autoUntilPb = 0;
     this.sideFlip = 1;
     this.nextFlipPb = journey.durationPb * 0.15 + 14;
-    this.stopOrbitAngle = 0;
-    this.orbitSpin = 0;
     this.finaleSnap = null;
-    this.straightSincePb = -1;
+    this.angularVelocity = 0;
     const c = boundsCenter(journey);
     const z = fitZoom(journey);
     this.cam = { lng: c[0], lat: c[1], zoom: Math.max(z - 0.8, 1), pitch: 0, bearing: journey.samples[0].bearing };
@@ -85,9 +81,13 @@ export class Director {
         target = this.finaleTarget((timePb - (j.durationPb - j.finaleDur)) / j.finaleDur, j);
         break;
       default:
-        target = this.travelTarget(sample, idx, timePb, dt, instant, j);
+        const ahead = j.samples[Math.min(idx + 2, j.samples.length - 1)];
+        const look = clamp(0.45 / Math.max(0.45, ahead.pb - timePb), 0, 1);
+        const bearing = sample.bearing + clamp(angleDiff(sample.bearing, ahead.bearing) * look * 0.32, -12, 12);
+        target = this.travelTarget({ ...sample, bearing }, idx, timePb, dt, instant, j);
     }
     if (instant) {
+      this.angularVelocity = 0;
       this.cam = target;
       return;
     }
@@ -99,11 +99,16 @@ export class Director {
     this.cam.lat = damp(this.cam.lat, target.lat, lam.center, dt);
     this.cam.zoom = damp(this.cam.zoom, target.zoom, lam.zoom, dt);
     this.cam.pitch = damp(this.cam.pitch, target.pitch, lam.pitch, dt);
-    this.cam.bearing = dampAngle(this.cam.bearing, target.bearing, this.preset === "orbit" ? 99 : lam.bearing, dt);
+    // A critically damped spring keeps angular velocity continuous across cuts.
+    const omega = this.preset === "orbit" ? 8 : lam.bearing * 2;
+    const error = angleDiff(target.bearing, this.cam.bearing);
+    const v = this.angularVelocity + omega * error;
+    const decay = Math.exp(-omega * dt);
+    this.angularVelocity = (this.angularVelocity - omega * v * dt) * decay;
+    this.cam.bearing += (error + v * dt) * decay - error;
   }
 
   private introTarget(t01: number, j: CompiledJourney): CamState {
-    const e = easeInOutCubic(t01);
     const s0 = j.samples[0];
     const overviewZoom = fitZoom(j) - 0.4;
     const startBearing = s0.bearing;
@@ -120,11 +125,11 @@ export class Director {
         bearing: lerp(startBearing - 50, startBearing - 18, f),
       };
     }
-    const f = easeOutCubic((t01 - 0.42) / 0.58);
+    const f = smoothstep((t01 - 0.42) / 0.58);
     const lead = leadMeters("chase", s0.speed || 3);
     return {
-      lng: s0.lng + metersToDegLng(lead * 0.7, s0.lat),
-      lat: s0.lat + metersToDegLat(lead * 0.7),
+      lng: lerp(s0.lng - metersToDegLng(600, s0.lat), s0.lng + metersToDegLng(lead * Math.sin(startBearing * Math.PI / 180), s0.lat), f),
+      lat: lerp(s0.lat - metersToDegLat(600), s0.lat + metersToDegLat(lead * Math.cos(startBearing * Math.PI / 180)), f),
       zoom: lerp(13.2, 16.6, f),
       pitch: lerp(38, 60, f),
       bearing: lerp(startBearing - 18, startBearing, f),
@@ -144,8 +149,7 @@ export class Director {
     const stopped = speed < 0.55 && timePb > j.introDur + 2;
 
     if (stopped) {
-      this.stopOrbitAngle += 10;
-      const b = sample.bearing - 90 + Math.sin((this.stopOrbitAngle * Math.PI) / 180) * 34;
+      const b = sample.bearing - 90 + Math.sin((timePb * 24 * Math.PI) / 180) * 34;
       return {
         lng: sample.lng,
         lat: sample.lat,
@@ -154,30 +158,28 @@ export class Director {
         bearing: b,
       };
     }
-    this.stopOrbitAngle = 0;
 
     const lead = leadMeters(preset, speed);
     const sway = Math.sin(timePb * 0.45) * 0.28 + Math.sin(timePb * 0.13) * 0.35;
 
     switch (preset) {
       case "orbit": {
-        this.orbitSpin += 11;
         return {
           lng: sample.lng,
           lat: sample.lat,
           zoom: smartZoom(preset, sig(sample)),
           pitch: 62,
-          bearing: sample.bearing - 130 + this.orbitSpin,
+          bearing: sample.bearing - 130 + timePb * 16,
         };
       }
       case "side": {
         const perpB = sample.bearing + 90 * this.sideFlip;
         return {
-          lng: sample.lng + metersToDegLng(Math.cos((perpB * Math.PI) / 180) * 26 + Math.sin((sample.bearing * Math.PI) / 180) * lead, sample.lat),
-          lat: sample.lat + metersToDegLat(Math.sin((perpB * Math.PI) / 180) * 26 + Math.cos((sample.bearing * Math.PI) / 180) * lead),
+          lng: sample.lng + metersToDegLng(Math.sin((perpB * Math.PI) / 180) * 26 + Math.sin((sample.bearing * Math.PI) / 180) * lead, sample.lat),
+          lat: sample.lat + metersToDegLat(Math.cos((perpB * Math.PI) / 180) * 26 + Math.cos((sample.bearing * Math.PI) / 180) * lead),
           zoom: smartZoom(preset, sig(sample)) + sway * 0.06,
           pitch: pitchFor(preset, sample.urban, slopeOf(j, idx)),
-          bearing: sample.bearing,
+          bearing: sample.bearing + 72 * this.sideFlip,
         };
       }
       case "top": {
@@ -217,7 +219,7 @@ export class Director {
       const prevMode = this.autoMode;
       if (timePb > this.nextFlipPb) {
         this.sideFlip *= -1;
-        this.nextFlipPb = timePb + 26 + Math.random() * 18;
+        this.nextFlipPb = timePb + 34;
       }
       if (sample.curviness > 0.45 && sample.urban > 0.42 && prevMode !== "side") {
         this.autoMode = "side";
@@ -238,7 +240,6 @@ export class Director {
 
   private finaleTarget(t01: number, j: CompiledJourney): CamState {
     const dest = j.samples[j.samples.length - 1];
-    const e = easeInOutCubic(clamp(t01, 0, 1));
     const snap = this.finaleSnap ?? { lng: dest.lng, lat: dest.lat, zoom: 15, pitch: 60, bearing: dest.bearing };
     const revealZoom = fitZoom(j);
     const orbitZoomEnd = smartZoom("chase", sig(dest)) + 0.4;
@@ -246,18 +247,18 @@ export class Director {
       const f = t01 / 0.55;
       const eased = easeInOutCubic(f);
       return {
-        lng: dest.lng,
-        lat: dest.lat,
+        lng: lerp(snap.lng, dest.lng, eased),
+        lat: lerp(snap.lat, dest.lat, eased),
         zoom: lerp(snap.zoom, orbitZoomEnd, eased),
         pitch: lerp(snap.pitch, 58, eased),
         bearing: snap.bearing + eased * 150,
       };
     }
-    const f = easeOutCubic((t01 - 0.55) / 0.45);
+    const f = smoothstep((t01 - 0.55) / 0.45);
     const c = boundsCenter(j);
     return {
-      lng: c[0],
-      lat: lerp(dest.lat, c[1], f * 0.9),
+      lng: lerp(dest.lng, c[0], f),
+      lat: lerp(dest.lat, c[1], f),
       zoom: lerp(orbitZoomEnd, revealZoom, f),
       pitch: lerp(58, 30, f),
       bearing: snap.bearing + 150 + f * 120,

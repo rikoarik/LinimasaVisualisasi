@@ -143,17 +143,16 @@ export interface TimeWarp {
 function buildTimeWarp(ctrls: { tMs: number }[], targetPb: number): TimeWarp {
   const n = ctrls.length;
   const gaps: number[] = [];
+  const elapsed = [0];
   let effective = 0;
   for (let i = 1; i < n; i++) {
     let g = Math.max(0, (ctrls[i].tMs - ctrls[i - 1].tMs) / 1000);
     if (!isFinite(g)) g = 30;
     gaps.push(g);
     effective += g <= 90 ? g : 90 + (g - 90) * 0.02;
+    elapsed.push(effective);
   }
   const scale = effective > 0 ? targetPb / effective : 1;
-  const cumReal: number[] = [0];
-  for (let i = 1; i < n; i++)
-    cumReal.push(cumReal[i - 1] + (ctrls[i].tMs - ctrls[i - 1].tMs) / 1000);
   return {
     scale,
     journeyToPb(tMs: number): number {
@@ -171,11 +170,7 @@ function buildTimeWarp(ctrls: { tMs: number }[], targetPb: number): TimeWarp {
       const f = span > 0 ? (tMs - ctrls[lo].tMs) / span : 0;
       const g = gaps[lo];
       const c = g <= 90 ? g : 90 + (g - 90) * 0.02;
-      let acc = 0;
-      for (let i = 0; i < lo; i++) {
-        const gi = gaps[i];
-        acc += gi <= 90 ? gi : 90 + (gi - 90) * 0.02;
-      }
+      const acc = elapsed[lo];
       return (acc + c * f) * scale;
     },
   };
@@ -387,6 +382,18 @@ export function compileJourney(spec: JourneySpec, id = `j-${Date.now()}`): Compi
   const durationPb = samples[samples.length - 1].pb;
   const introDur = Math.min(Math.max(durationPb * 0.07, 4), 8);
   const finaleDur = Math.min(Math.max(durationPb * 0.08, 5), 9);
+
+  // Reserve the opening and closing shots. Ease the first/last second
+  // of travel without changing the duration or the ordering of GPS fixes.
+  const travel = durationPb - introDur - finaleDur;
+  const ramp = Math.min(1, travel / 4);
+  for (const sm of samples) {
+    const t = sm.pb / durationPb * (travel - ramp);
+    const left = travel - ramp - t;
+    sm.pb = introDur + (t < ramp / 2 ? Math.sqrt(2 * ramp * t)
+      : left < ramp / 2 ? travel - Math.sqrt(2 * ramp * Math.max(0, left))
+      : t + ramp / 2);
+  }
 
   const startMs = times[0];
   const endMs = times[times.length - 1];

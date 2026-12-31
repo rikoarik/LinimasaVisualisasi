@@ -22,7 +22,6 @@ import type {
   TripOption,
   VehicleKind,
 } from "@/lib/journey/types";
-import { VEHICLE_LABEL } from "@/lib/journey/types";
 import {
   exportJourneyVideo,
   type ExportProgress,
@@ -30,11 +29,31 @@ import {
 } from "@/lib/export/videoExport";
 import { prewarmRoute } from "@/lib/engine/prewarm";
 
+async function prepareJourney(spec: JourneySpec): Promise<CompiledJourney> {
+  if (typeof Worker === "undefined") return compileJourney(spec);
+  const worker = new Worker(new URL("../lib/journey/compile.worker.ts", import.meta.url));
+  try {
+    return await new Promise<CompiledJourney>((resolve, reject) => {
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.journey);
+      worker.onerror = () => {
+        try { resolve(compileJourney(spec)); } catch (err) { reject(err); }
+      };
+      worker.postMessage(spec);
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
 export default function Editor() {
+  const generation = useRef(0);
   const apiRef = useRef<StageApi | null>(null);
   const [ready, setReady] = useState(false);
   const [styleId, setStyleId] = useState<MapStyleId>("cinematic");
   const [world, setWorld] = useState<WorldToggles>({
+    quality: "auto",
+    minimap: true,
+    vegetation: true,
     terrain: true,
     buildings: true,
     labels: false,
@@ -48,9 +67,8 @@ export default function Editor() {
   const [vehicleOverride, setVehicleOverride] = useState<VehicleKind | "auto">("auto");
   const [followRoads, setFollowRoads] = useState(true);
   const [currentTitle, setCurrentTitle] = useState<string | null>(null);
-  const [currentVehicle, setCurrentVehicle] = useState<VehicleKind | null>(null);
   const [settings, setSettings] = useState<ExportSettings>({
-    mode: "fast",
+    mode: "quality",
     aspect: "16:9",
     resolution: 1080,
     fps: 30,
@@ -102,6 +120,7 @@ export default function Editor() {
     async (inputSpec: JourneySpec, tripId: string | null, ctx?: { list: TripOption[]; index: number }) => {
       const api = apiRef.current;
       if (!api) return;
+      const request = ++generation.current;
       lastSpecRef.current = inputSpec;
       lastTripIdRef.current = tripId;
       setParseMsg(null);
@@ -137,10 +156,10 @@ export default function Editor() {
           }
         }
 
-        const journey: CompiledJourney = compileJourney(spec);
+        const journey = await prepareJourney(spec);
+        if (generation.current !== request) return;
         api.loadJourney(journey, world.trail);
         setCurrentTitle(journey.title);
-        setCurrentVehicle(journey.vehicle);
         setActiveTripId(tripId);
         setParseMsg(null);
         if (ctx) {
@@ -159,10 +178,12 @@ export default function Editor() {
           journey,
           onProgress: (pct) => setParseMsg(`Preparing map… ${pct}%`),
         });
+        if (generation.current !== request || !completed) return;
         api.engine.director.reset(journey);
         api.engine.seek(0);
         setParseMsg(null);
         setTimeout(() => {
+          if (generation.current !== request || api.engine.exporting) return;
           api.engine.applyFrame(true);
           if (completed || !api.engine.playing) api.engine.play();
         }, 150);
@@ -224,7 +245,6 @@ export default function Editor() {
     } else {
       journey.vehicle = effective;
       api.setVehicle(effective);
-      setCurrentVehicle(effective);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vehicleOverride]);
@@ -348,24 +368,6 @@ export default function Editor() {
               setReady(true);
             }}
           />
-          {!exporting && (
-            <div className="pointer-events-none absolute right-4 top-4 rounded-xl border border-white/10 bg-black/35 px-3.5 py-2 backdrop-blur-md">
-              {currentTitle ? (
-                <>
-                  <div className="text-[12px] font-bold text-white">{currentTitle}</div>
-                  <div className="mt-0.5 flex gap-2 text-[10.5px] font-medium text-slate-300/80">
-                    <span>{VEHICLE_LABEL[currentVehicle ?? "car"]}</span>
-                    <span>·</span>
-                    <span className="capitalize">
-                      {preset === "auto" ? "Cinematic Auto" : `${preset} cam`}
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <div className="text-[11.5px] text-slate-300">3D Journey Visualizer</div>
-              )}
-            </div>
-          )}
         </main>
 
         <RightPanel

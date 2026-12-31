@@ -34,7 +34,7 @@ export async function prewarmRoute(opts: PrewarmOptions): Promise<boolean> {
 
   const sweep = async (total: number, reportFrom: number, reportTo: number) => {
     for (let i = 0; i <= total; i++) {
-      if (engine.playing) return false;
+      if (engine.playing || engine.journey !== journey || engine.exporting) return false;
       const t = (i / total) * journey.durationPb;
       const { idx } = engine.sampleAt(t);
       const sample = journey.samples[idx];
@@ -58,7 +58,7 @@ export async function prewarmRoute(opts: PrewarmOptions): Promise<boolean> {
   onProgress?.(70);
   await awaitMapIdle(map, 6000);
 
-  if (engine.playing) return false;
+  if (engine.playing || engine.journey !== journey || engine.exporting) return false;
   await sweep(Math.min(24, steps), 70, 95);
   onProgress?.(97);
   await awaitMapIdle(map, 4000);
