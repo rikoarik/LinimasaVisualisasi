@@ -1,3 +1,4 @@
+import { Minimap } from "./minimap";
 import type { Map as MlMap } from "maplibre-gl";
 import type { CompiledJourney, JourneyEvent, MapStyleId } from "../journey/types";
 import type { HudSnapshot } from "./JourneyEngine";
@@ -27,6 +28,9 @@ function moodFor(style: MapStyleId): { text: string; sub: string; accent: string
 }
 
 export class OverlayRenderer {
+  private minimap = new Minimap();
+  showMinimap = true;
+  vignette = true;
   draw(
     ctx: CanvasRenderingContext2D,
     W: number,
@@ -37,7 +41,7 @@ export class OverlayRenderer {
     style: MapStyleId,
     opts: OverlayOptions
   ) {
-    const u = H / 1080;
+    const u = Math.min(H / 900, W / 1150);
     if (opts.clear !== false) ctx.clearRect(0, 0, W, H);
 
     if (!journey) {
@@ -45,16 +49,27 @@ export class OverlayRenderer {
       return;
     }
 
-    this.drawVignette(ctx, W, H);
-    if (opts.trail) this.drawTrail(ctx, journey, map, style, hud);
+    if (this.vignette) this.drawVignette(ctx, W, H);
     if (opts.overlays) {
+      this.drawMarkers(ctx, journey, map, style, W, H, u, hud);
       const m = moodFor(style);
-      this.drawTitleBlock(ctx, W, u, hud, m);
-      this.drawProgressRight(ctx, W, H, u, hud, m);
-      this.drawEvents(ctx, W, H, u, hud.activeEvents, m);
+      const inset = opts.letterbox ? H * 0.055 : 0;
+      ctx.save();
+      ctx.translate(0, inset);
+      ctx.scale(u, u);
+      this.drawTitleBlock(ctx, W / u, u, hud, m);
+      this.drawProgressRight(ctx, W / u, (H - 2 * inset) / u, u, hud, m);
+      this.drawEvents(ctx, W / u, (H - 2 * inset) / u, u, hud.activeEvents, m);
+      ctx.restore();
+      if (this.showMinimap) {
+        ctx.save();
+        ctx.translate(0, inset);
+        this.minimap.draw(ctx, journey, hud, W, H - 2 * inset);
+        ctx.restore();
+      }
     }
     if (opts.letterbox) this.drawLetterbox(ctx, W, H);
-    if (opts.overlays) this.drawMarkers(ctx, journey, map, style, W, H, u, hud);
+
   }
 
   private drawVignette(ctx: CanvasRenderingContext2D, W: number, H: number) {
@@ -63,76 +78,6 @@ export class OverlayRenderer {
     g.addColorStop(1, "rgba(2,6,14,0.34)");
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
-  }
-
-  private drawTrail(
-    ctx: CanvasRenderingContext2D,
-    journey: CompiledJourney,
-    map: MlMap | null,
-    style: MapStyleId,
-    hud: HudSnapshot
-  ) {
-    if (!map || journey.samples.length < 2) return;
-    const m = moodFor(style);
-    const samples = journey.samples;
-    const total = samples.length;
-    const traveled = Math.max(2, Math.min(total, Math.round((hud.progressPct / 100) * total)));
-    const step = Math.max(1, Math.floor(total / 420));
-
-    const isIntro = hud.time < hud.introDur;
-    const introProgress = isIntro ? hud.time / hud.introDur : 1;
-    const isFinale = hud.time > hud.duration - hud.finaleDur;
-
-    const projectPath = (from: number, to: number) => {
-      ctx.beginPath();
-      let started = false;
-      for (let i = from; i <= to; i += step) {
-        const s = samples[i];
-        const p = map.project([s.lng, s.lat]);
-        if (!isFinite(p.x) || !isFinite(p.y)) continue;
-        if (!started) {
-          ctx.moveTo(p.x, p.y);
-          started = true;
-        } else ctx.lineTo(p.x, p.y);
-      }
-    };
-
-    ctx.save();
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-
-    if (!isIntro) {
-      const fadeAlpha = Math.min(1, (hud.time - hud.introDur) / 2.5);
-      ctx.globalAlpha = fadeAlpha;
-      ctx.setLineDash([7, 9]);
-      projectPath(traveled - 1, total - 1);
-      ctx.strokeStyle = style === "light" || style === "minimal" || style === "bright" ? "rgba(15,23,42,0.30)" : "rgba(255,255,255,0.30)";
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
-    }
-
-    if (traveled > 2) {
-      const trailAlpha = isIntro ? introProgress * 0.4 : isFinale ? 1 : Math.min(1, (hud.time - hud.introDur) / 3);
-      ctx.globalAlpha = Math.max(0.15, trailAlpha);
-      ctx.shadowColor = m.accent;
-      ctx.shadowBlur = 16;
-      projectPath(0, traveled - 1);
-      ctx.strokeStyle = m.accent;
-      ctx.globalAlpha *= 0.18;
-      ctx.lineWidth = 16;
-      ctx.stroke();
-      ctx.globalAlpha = trailAlpha * 0.5;
-      ctx.lineWidth = 8;
-      ctx.stroke();
-      ctx.globalAlpha = Math.max(0.3, trailAlpha);
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = style === "light" || style === "minimal" || style === "bright" ? "#0369a1" : "#ffd27a";
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-    }
-    ctx.restore();
   }
 
   private drawLetterbox(ctx: CanvasRenderingContext2D, W: number, H: number) {
@@ -159,7 +104,7 @@ export class OverlayRenderer {
     ctx.fillStyle = m.text;
     ctx.font = `700 ${Math.round(44)}px ${FONT}`;
     ctx.textBaseline = "top";
-    ctx.fillText(hud.title, pad, pad + 20);
+    ctx.fillText(hud.title, pad, pad + 20, _W * 0.59);
 
     const clock = isFinite(hud.clockMs)
       ? `${String(new Date(hud.clockMs).getHours()).padStart(2, "0")}:${String(new Date(hud.clockMs).getMinutes()).padStart(2, "0")}`
@@ -255,6 +200,7 @@ export class OverlayRenderer {
       pts.push({ x: p2.x, y: p2.y, label: "DESTINATION", kind: "end", visible: true });
     } catch {}
     for (const p of pts) {
+      if (this.showMinimap && p.x > W - Math.min(W * 0.29, H * 0.24) * 1.12 - 48 && p.y < H * 0.35) continue;
       if (p.x < -60 || p.y < -60 || p.x > W + 60 || p.y > H + 60) continue;
       const r = p.kind === "start" ? 9 : 12;
       ctx.save();

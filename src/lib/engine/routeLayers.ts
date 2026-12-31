@@ -1,9 +1,8 @@
 import type { Map as MlMap, GeoJSONSource } from "maplibre-gl";
-import type { Feature, LineString } from "geojson";
+import { MercatorCoordinate } from "maplibre-gl";
 import type { CompiledJourney, MapStyleId } from "../journey/types";
 
 const SRC_FULL = "jv-route-full";
-const SRC_DONE = "jv-route-done";
 
 export interface RouteColors {
   done: string;
@@ -23,17 +22,11 @@ function colorsFor(style: MapStyleId): RouteColors {
   }
 }
 
-function sliceLine(coords: [number, number][], upTo: number): Feature<LineString> {
-  return {
-    type: "Feature",
-    properties: {},
-    geometry: { type: "LineString", coordinates: coords.slice(0, Math.max(2, upTo)) },
-  };
-}
-
 export class RouteLayers {
-  private coords: [number, number][] = [];
-  private lastIdx = -1;
+  private lengths = new Float64Array(0);
+  private lastStep = -1;
+  private visible = true;
+  private progress = 0;
   private colors: RouteColors;
 
   constructor(private map: MlMap) {
@@ -43,17 +36,22 @@ export class RouteLayers {
   install(journey: CompiledJourney | null, style: MapStyleId, trailVisible: boolean) {
     const map = this.map;
     this.colors = colorsFor(style);
-    this.lastIdx = -1;
+    this.lastStep = -1;
 
     if (!journey) return;
-    this.coords = journey.lineFull.geometry.coordinates as [number, number][];
-
+    const coords = journey.lineFull.geometry.coordinates;
+    this.lengths = new Float64Array(coords.length);
+    let prev = MercatorCoordinate.fromLngLat([coords[0][0], coords[0][1]]);
+    for (let i = 1; i < coords.length; i++) {
+      const next = MercatorCoordinate.fromLngLat([coords[i][0], coords[i][1]]);
+      this.lengths[i] = this.lengths[i - 1] + Math.hypot(next.x - prev.x, next.y - prev.y);
+      prev = next;
+    }
+    this.progress = 0;
     if (!map.getSource(SRC_FULL)) {
-      map.addSource(SRC_FULL, { type: "geojson", data: journey.lineFull });
-      map.addSource(SRC_DONE, { type: "geojson", data: sliceLine(this.coords, 1) });
+      map.addSource(SRC_FULL, { type: "geojson", data: journey.lineFull, lineMetrics: true });
     } else {
       (map.getSource(SRC_FULL) as GeoJSONSource).setData(journey.lineFull);
-      (map.getSource(SRC_DONE) as GeoJSONSource).setData(sliceLine(this.coords, 1));
     }
 
     const firstSym = map.getStyle().layers?.find((l) => l.type === "symbol")?.id;
@@ -77,7 +75,7 @@ export class RouteLayers {
     add({
       id: "jv-route-glow",
       type: "line",
-      source: SRC_DONE,
+      source: SRC_FULL,
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": this.colors.doneGlow,
@@ -90,7 +88,7 @@ export class RouteLayers {
     add({
       id: "jv-route-core",
       type: "line",
-      source: SRC_DONE,
+      source: SRC_FULL,
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": this.colors.done,
@@ -102,6 +100,8 @@ export class RouteLayers {
   }
 
   setVisible(visible: boolean) {
+    this.visible = visible;
+    if (visible) this.paint();
     for (const id of ["jv-route-upcoming", "jv-route-glow", "jv-route-core"]) {
       if (this.map.getLayer(id)) {
         this.map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
@@ -113,14 +113,27 @@ export class RouteLayers {
     for (const id of ["jv-route-upcoming", "jv-route-glow", "jv-route-core"]) {
       if (this.map.getLayer(id)) this.map.removeLayer(id);
     }
-    for (const id of [SRC_FULL, SRC_DONE]) {
-      if (this.map.getSource(id)) this.map.removeSource(id);
-    }
+    if (this.map.getSource(SRC_FULL)) this.map.removeSource(SRC_FULL);
   }
 
-  updateProgress(idx: number) {
-    if (idx === this.lastIdx || !this.coords.length) return;
-    this.lastIdx = idx;
-    (this.map.getSource(SRC_DONE) as GeoJSONSource)?.setData(sliceLine(this.coords, idx + 2));
+  updateProgress(idx: number, f: number) {
+    const d = this.lengths;
+    if (idx + 1 >= d.length) return;
+    this.progress = (d[idx] + (d[idx + 1] - d[idx]) * f) / (d[d.length - 1] || 1);
+    if (this.visible) this.paint();
+  }
+
+  private paint() {
+    const step = Math.round(this.progress * 2048);
+    if (step === this.lastStep || !this.map.getLayer("jv-route-core")) return;
+    this.lastStep = step;
+    const t = step / 2048;
+    for (const [id, color] of [["jv-route-core", this.colors.done], ["jv-route-glow", this.colors.doneGlow]]) {
+      this.map.setPaintProperty(id, "line-gradient", [
+        "interpolate", ["linear"], ["line-progress"],
+        Math.max(0, t - 0.0005), step === 0 ? "transparent" : color,
+        t + 0.0005, step === 2048 ? color : "transparent",
+      ]);
+    }
   }
 }

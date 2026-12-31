@@ -24,7 +24,12 @@ import {
 } from "@/lib/engine/mapSetup";
 import { VehicleLayer } from "@/lib/three/vehicleLayer";
 
+import { PreviewQuality, type Quality } from "@/lib/engine/quality";
+
 export interface WorldToggles {
+  quality: Quality;
+  vegetation: boolean;
+  minimap: boolean;
   terrain: boolean;
   buildings: boolean;
   labels: boolean;
@@ -67,7 +72,8 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
   const journeyRef = useRef<CompiledJourney | null>(null);
   const styleRef = useRef(styleId);
   const worldRef = useRef(world);
-  const lastFrameTs = useRef(0);
+  const quality = useRef(new PreviewQuality());
+  const syncQuality = useRef<() => void>(() => {});
   const readyRef = useRef(onReady);
 
   styleRef.current = styleId;
@@ -83,13 +89,9 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
     const vehicleLayer = new VehicleLayer();
     vehicleLayerRef.current = vehicleLayer;
 
-    let lastPoseTs = performance.now();
-    engine.setFrameCallback(({ sample, idx, bankDeg }) => {
+    engine.setFrameCallback(({ sample, idx, bankDeg, pitch, fraction, lift }) => {
       const vl = vehicleLayerRef.current;
-      if (!vl) return;
-      const now = performance.now();
-      const dt = Math.min(0.1, Math.max(0.001, (now - lastPoseTs) / 1000));
-      lastPoseTs = now;
+      if (!vl || !engine.journey) return;
       vl.setPose(
         {
           lng: sample.lng,
@@ -97,26 +99,29 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
           elev: sample.elev,
           bearing: sample.bearing,
           bank: bankDeg,
-          pitch: 0,
+          pitch,
+          distance: sample.dist,
+          index: idx,
+          journey: engine.journey,
+          lift,
           speed: sample.speed,
           visible: true,
-        },
-        dt
+        }
       );
-      routeLayersRef.current?.updateProgress(idx);
+      routeLayersRef.current?.updateProgress(idx, fraction);
     });
 
     const drawOverlay = () => {
       const map = mapRef.current;
       const canvas = canvasRef.current;
-      if (!map || !canvas || disposed) return;
+      if (!map || !canvas || disposed || engine.exporting) return;
       const rect = containerRef.current!.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, [1, 1.25, 2][quality.current.level]);
       const w = Math.max(2, Math.round(rect.width));
       const h = Math.max(2, Math.round(rect.height));
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
       }
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
@@ -153,21 +158,42 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
         attributionControl: { compact: true },
         fadeDuration: 0,
         canvasContextAttributes: {
-          antialias: true,
-          preserveDrawingBuffer: true,
+          antialias: worldRef.current.quality !== "low" && navigator.hardwareConcurrency >= 6,
+          preserveDrawingBuffer: false,
         },
       });
       mapRef.current = map;
       engine.map = map;
       routeLayersRef.current = new RouteLayers(map);
-      try {
-        map.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-      } catch {}
-
+      quality.current.select(worldRef.current.quality);
+      syncQuality.current = () => {
+        const level = engine.exporting ? 2 : quality.current.level;
+        const prefs = worldRef.current;
+        engine.lowPower = level === 0;
+        const terrain = prefs.terrain && level > 0;
+        if (map.getStyle() && !!map.getTerrain() !== terrain) {
+          setTerrainEnabled(map, terrain);
+          engine.invalidateElevation();
+          if (!engine.playing) engine.applyFrame(true);
+        }
+        if (!engine.exporting) {
+          const ratio = Math.min(window.devicePixelRatio || 1, [0.85, 1.25, 1.5][level]);
+          if (map.getPixelRatio() !== ratio) map.setPixelRatio(ratio);
+        }
+        overlayRef.current.showMinimap = prefs.minimap;
+        overlayRef.current.vignette = level > 0;
+        vehicleLayer.configure(styleRef.current, level, prefs.vegetation);
+        if (map.getLayer("jv-buildings")) map.setLayerZoomRange("jv-buildings", [16, 14, 13][level], 24);
+        if (map.getLayer("jv-route-glow")) map.setPaintProperty("jv-route-glow", "line-opacity", [0, 0.36, 0.55][level]);
+      };
+      engine.onTiming = ms => {
+        if (worldRef.current.quality === "auto" && quality.current.observe(ms)) syncQuality.current();
+      };
+      engine.onExportChange = () => syncQuality.current();
       map.on("load", () => {
         applyWorldToMap(map, styleRef.current, worldRef.current, journeyRef.current?.isFlight ?? false);
-        vehicleLayer.attach(map, () => engine.playing);
-        engine.startLoop();
+        vehicleLayer.attach(map);
+        syncQuality.current();
         readyRef.current({
           map,
           engine,
@@ -175,20 +201,11 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
           overlay: overlayRef.current,
           loadJourney(journey, trail) {
             journeyRef.current = journey;
-            engine.load(journey);
             vehicleLayer.setVehicle(journey.vehicle);
             routeLayersRef.current!.install(journey, styleRef.current, trail);
             setGlobe(map, journey.isFlight);
-            map.jumpTo({
-              center: [
-                (journey.bounds[0][0] + journey.bounds[1][0]) / 2,
-                (journey.bounds[0][1] + journey.bounds[1][1]) / 2,
-              ],
-              zoom: 5,
-              pitch: 0,
-              bearing: 0,
-            });
-            engine.applyFrame(true);
+            syncQuality.current();
+            engine.load(journey);
           },
           setVehicle(kind) {
             vehicleLayer.setVehicle(kind);
@@ -212,6 +229,7 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
             worldRef.current.trail
           );
         }
+        syncQuality.current();
         engine.invalidateElevation();
         engine.applyFrame(true);
       });
@@ -223,7 +241,8 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
     return () => {
       disposed = true;
       window.removeEventListener("resize", drawOverlay);
-      engine.stopLoop();
+      engine.pause();
+      vehicleLayer.detach();
       engine.setFrameCallback(null);
       try {
         mapRef.current?.remove();
@@ -235,21 +254,30 @@ export default function MapStage({ styleId, world, preset, onReady }: Props) {
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
+    if (!map || !map.getStyle()) return;
     (async () => {
       const style = await resolveStyle(styleId);
-      map.setStyle(style as string | StyleSpecification);
+      if (styleId === styleRef.current && mapRef.current === map) map.setStyle(style as string | StyleSpecification);
     })();
   }, [styleId]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-    setTerrainEnabled(map, world.terrain);
+    if (!map || !map.getStyle()) return;
+    syncQuality.current();
     setBuildingsEnabled(map, world.buildings);
     setLabelsEnabled(map, world.labels);
     routeLayersRef.current?.setVisible(world.trail);
-  }, [world]);
+  }, [world.terrain, world.buildings, world.labels, world.trail]);
+
+  useEffect(() => {
+    quality.current.select(world.quality);
+    syncQuality.current();
+  }, [world.quality]);
+
+  useEffect(() => {
+    syncQuality.current();
+  }, [world.minimap, world.vegetation]);
 
   useEffect(() => {
     if (engineRef.current) engineRef.current.director.preset = preset;
@@ -273,7 +301,7 @@ function applyWorldToMap(
   isFlight: boolean
 ) {
   applySky(map, SKY_KEY_FOR_STYLE[styleId]);
-  setTerrainEnabled(map, world.terrain);
+  if (world.terrain && world.quality !== "low" && !map.getTerrain()) setTerrainEnabled(map, true);
   addBuildingsLayer(map, world.buildings);
   setLabelsEnabled(map, world.labels);
   setGlobe(map, isFlight);
