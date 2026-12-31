@@ -51,7 +51,7 @@ export class OverlayRenderer {
 
     if (this.vignette) this.drawVignette(ctx, W, H);
     if (opts.overlays) {
-      this.drawMarkers(ctx, journey, map, style, W, H, u, hud);
+      this.drawMarkers(ctx, journey, map, style, W, H, u, hud, opts.letterbox ? H * 0.055 : 0);
       const m = moodFor(style);
       const inset = opts.letterbox ? H * 0.055 : 0;
       ctx.save();
@@ -186,7 +186,8 @@ export class OverlayRenderer {
     W: number,
     H: number,
     _u: number,
-    hud?: HudSnapshot
+    hud: HudSnapshot,
+    inset: number
   ) {
     if (!map) return;
     const fadeAlpha = hud ? Math.min(1, (hud.time + 1) / Math.max(2, hud.introDur * 0.6)) : 1;
@@ -200,6 +201,9 @@ export class OverlayRenderer {
       pts.push({ x: p2.x, y: p2.y, label: "DESTINATION", kind: "end", visible: true });
     } catch {}
     for (const p of pts) {
+      // Keep destination labels out of the title and playback bar on narrow screens.
+      if (p.x < W * 0.65 + 48 && p.y < inset + 122 * _u + 40) continue;
+      if (p.y > H - inset - 74 * _u - 18) continue;
       if (this.showMinimap && p.x > W - Math.min(W * 0.29, H * 0.24) * 1.12 - 48 && p.y < H * 0.35) continue;
       if (p.x < -60 || p.y < -60 || p.x > W + 60 || p.y > H + 60) continue;
       const r = p.kind === "start" ? 9 : 12;
